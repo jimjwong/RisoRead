@@ -91,7 +91,11 @@ export async function removeBook(path: string): Promise<void> {
  * here: it is unzipped and rendered server-side, so the file itself is never
  * exposed to the page.
  */
-export async function bookUrl(path: string, seconds = 3600): Promise<string | null> {
+export async function bookUrl(
+  path: string,
+  seconds = 3600,
+  client?: Awaited<ReturnType<typeof getSupabaseServerClient>>,
+): Promise<string | null> {
   if (isR2Configured()) {
     try {
       return await r2SignedUrl(path, seconds);
@@ -100,7 +104,7 @@ export async function bookUrl(path: string, seconds = 3600): Promise<string | nu
     }
   }
 
-  const supabase = await getSupabaseServerClient();
+  const supabase = client ?? await getSupabaseServerClient();
   const { data, error } = await supabase.storage
     .from(BOOKS_BUCKET)
     .createSignedUrl(path, seconds);

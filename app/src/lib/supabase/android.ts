@@ -17,11 +17,15 @@ export function bearer(request: Request) {
   return /^Bearer ([^\s]+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
 }
 
-export async function androidReader(request: Request) {
+export async function androidAccount(request: Request) {
   const token = bearer(request);
   if (!token) return null;
   const supabase = androidSupabase(token);
   const { data: { user }, error } = await supabase.auth.getUser(token);
   if (error && (!error.status || error.status >= 500)) throw error;
-  return user ? supabase : null;
+  return user ? { supabase, user } : null;
+}
+
+export async function androidReader(request: Request) {
+  return (await androidAccount(request))?.supabase ?? null;
 }

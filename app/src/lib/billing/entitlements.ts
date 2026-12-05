@@ -1,4 +1,5 @@
 import { getSupabaseServerClient } from "@/lib/supabase/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { effectivePlan, limitsFromRow, type PlanLimitsRow } from "./plans";
 import type { Entitlement } from "./limits";
 
@@ -13,10 +14,10 @@ import type { Entitlement } from "./limits";
 
 export type { Entitlement } from "./limits";
 
-export async function entitlementFor(orgId: string): Promise<Entitlement> {
-  const supabase = await getSupabaseServerClient();
+export async function entitlementFor(orgId: string, client?: SupabaseClient): Promise<Entitlement> {
+  const supabase = client ?? await getSupabaseServerClient();
 
-  const { data: org } = await supabase
+  const { data: org, error: orgError } = await supabase
     .from("orgs")
     .select("plan, plan_expires_at, suspended_at, suspended_reason")
     .eq("id", orgId)
@@ -35,6 +36,8 @@ export async function entitlementFor(orgId: string): Promise<Entitlement> {
     supabase.from("memberships").select("id", { count: "exact", head: true }).eq("org_id", orgId),
     supabase.rpc("plan_limits_public"),
   ]);
+  if (client && (!org || orgError || counts[2].error || counts[3].error))
+    throw new Error("Could not verify the library's upload limits.");
 
   const stored = (counts[3].data ?? []).reduce(
     (sum: number, b: { size_bytes: number | null }) => sum + (b.size_bytes ?? 0),

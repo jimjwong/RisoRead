@@ -1,6 +1,6 @@
 import { extractPdfText, looksLikePdf } from "@/lib/pdf";
 import { parseEpub, readEntry, EpubError } from "@/lib/books/epub";
-import { bookPath, coverPath, hashBytes, putBook, removeBook } from "@/lib/storage/books";
+import { bookPath, coverPath, hashBytes, putBook } from "@/lib/storage/books";
 import { suggestTags } from "@/lib/ai/tag-book";
 import { strFromU8, unzipSync } from "fflate";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -78,25 +78,20 @@ export async function ingestBook(opts: {
   userId: string;
   filename: string;
   bytes: Uint8Array;
+  titleOverride?: string;
+  suggestTags?: boolean;
 }): Promise<IngestOutcome> {
   const { supabase, orgId, userId, filename, bytes } = opts;
-  const stored: string[] = [];
+  const sha = hashBytes(bytes);
+  const findExisting = () => supabase.from("books").select("id, title")
+    .eq("org_id", orgId).eq("sha256", sha).maybeSingle();
+  const duplicate = (book: { id: string; title: string }): IngestOutcome =>
+    ({ filename, status: "duplicate", title: book.title, bookId: book.id });
 
   try {
-    const sha = hashBytes(bytes);
-
-    // The same file twice is the same book. Checked before any upload, so a
-    // re-added book costs nothing.
-    const { data: existing } = await supabase
-      .from("books")
-      .select("id, title")
-      .eq("org_id", orgId)
-      .eq("sha256", sha)
-      .maybeSingle();
-
-    if (existing) {
-      return { filename, status: "duplicate", title: existing.title as string };
-    }
+    const { data: existing, error: lookupError } = await findExisting();
+    if (lookupError) throw lookupError;
+    if (existing) return duplicate(existing);
 
     const isPdf = looksLikePdf(bytes);
     // An EPUB is a zip; its first two bytes are the zip signature.
@@ -118,19 +113,19 @@ export async function ingestBook(opts: {
     const format: "pdf" | "epub" = isPdf ? "pdf" : "epub";
 
     let sample = "";
+    const suggest = opts.suggestTags !== false;
 
     if (isPdf) {
       // The page count is why this runs; the opening text is a by-product, and
       // it is what the tagger reads.
       const parsed = await extractPdfText(bytes.slice());
       locationCount = parsed.pageCount;
-      sample = parsed.text.slice(0, 6000);
+      if (suggest) sample = parsed.text.slice(0, 6000);
 
       const page = await renderFirstPage(bytes);
       if (page) {
         const path = coverPath({ orgId, sha256: sha, extension: "png" });
-        await putBook(path, page, "image/png");
-        stored.push(path);
+        await putBook(path, page, "image/png", supabase, true);
         storedCover = path;
       }
     } else {
@@ -147,7 +142,7 @@ export async function ingestBook(opts: {
 
       // The first few spine items, unstyled. A cover and a title page say
       // nothing about a book's subject, so this reaches past them.
-      try {
+      if (suggest) try {
         const files = unzipSync(bytes);
         for (const item of epub.spine.slice(0, 4)) {
           const entry = files[item.href];
@@ -166,18 +161,19 @@ export async function ingestBook(opts: {
         if (cover && cover.byteLength > 0) {
           const ext = extensionOf(epub.coverHref);
           const path = coverPath({ orgId, sha256: sha, extension: ext });
-          await putBook(path, cover, IMAGE_TYPES[ext] ?? "image/jpeg");
-          stored.push(path);
+          await putBook(path, cover, IMAGE_TYPES[ext] ?? "image/jpeg", supabase, true);
           storedCover = path;
         }
       }
     }
 
+    title = opts.titleOverride?.trim() || title;
+
     // Tags are proposed, never applied. A failure here — no API key, a
     // refusal, an outage — must not cost the upload, so it is caught and the
     // book lands untagged rather than not at all.
     let suggested: string[] = [];
-    try {
+    if (suggest) try {
       const { data: shelf } = await supabase
         .from("books")
         .select("tags")
@@ -202,8 +198,9 @@ export async function ingestBook(opts: {
     }
 
     const path = bookPath({ orgId, sha256: sha, extension: format });
-    await putBook(path, bytes, isPdf ? "application/pdf" : "application/epub+zip");
-    stored.push(path);
+    // Uploads of the same bytes share these keys. Preserve them if a request
+    // fails after writing storage so a concurrent or retried ingest can use them.
+    await putBook(path, bytes, isPdf ? "application/pdf" : "application/epub+zip", supabase, true);
 
     const { data: created, error } = await supabase
       .from("books")
@@ -230,14 +227,14 @@ export async function ingestBook(opts: {
       .select("id")
       .single();
 
+    if (error?.code === "23505") {
+      const { data: winner } = await findExisting();
+      if (winner) return duplicate(winner);
+    }
     if (error) throw error;
 
     return { filename, status: "added", title, bookId: created.id as string };
   } catch (err) {
-    // Nothing half-written: an object without a row is storage nobody can
-    // reach and nobody knows to clean up.
-    for (const path of stored) await removeBook(path).catch(() => {});
-
     return {
       filename,
       status: "failed",

@@ -46,13 +46,15 @@ export async function putBook(
   path: string,
   bytes: Uint8Array,
   contentType: string,
+  client?: Awaited<ReturnType<typeof getSupabaseServerClient>>,
+  immutable = false,
 ): Promise<void> {
   if (isR2Configured()) {
     await r2Put(path, bytes, contentType);
     return;
   }
 
-  const supabase = await getSupabaseServerClient();
+  const supabase = client ?? await getSupabaseServerClient();
   // Wrapped in a Blob deliberately: the Supabase client accepts a raw
   // Uint8Array without complaint and stores a zero-byte object, which is
   // silent data loss that looks entirely successful.
@@ -60,8 +62,9 @@ export async function putBook(
 
   const { error } = await supabase.storage.from(BOOKS_BUCKET).upload(path, blob, {
     contentType,
-    upsert: true,
+    upsert: !immutable,
   });
+  if (immutable && error && "statusCode" in error && String(error.statusCode) === "409") return;
   if (error) throw error;
 }
 

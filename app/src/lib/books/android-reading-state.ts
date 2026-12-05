@@ -1,18 +1,21 @@
 import { uuidPattern } from "@/lib/supabase/android";
 
 type Progress = { stamp: string; section: number; position: number; textOffset: number };
+type Sticky = { color: string; opacity: number; collapsed: boolean };
 type Mark = Omit<Progress, "stamp" | "textOffset"> & {
   quote: string;
   note: string;
   anchor: string;
   tool: string;
   points: number[][];
+  sticky?: Sticky;
 };
 type Change = { stamp: string; mark: Mark | null };
 export type ReadingState = { progress: Progress | null; marks: Record<string, Change> };
 
 const stampPattern = /^\d{13}:[0-9a-f-]{36}$/;
 const tools = new Set(["BOOKMARK", "HIGHLIGHT", "UNDERLINE", "INK", "STICKY"]);
+const paperColors = new Set(["YELLOW", "PINK", "BLUE", "GREEN", "LILAC"]);
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const integer = (value: unknown, min = 0): value is number =>
@@ -20,13 +23,17 @@ const integer = (value: unknown, min = 0): value is number =>
 const fraction = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 const stamp = (value: unknown): value is string => typeof value === "string" && stampPattern.test(value);
+const sticky = (value: unknown): value is Sticky =>
+  record(value) && typeof value.color === "string" && paperColors.has(value.color)
+  && integer(value.opacity, 20) && value.opacity <= 100 && typeof value.collapsed === "boolean";
 
 function mark(value: unknown): value is Mark {
   return record(value) && integer(value.section) && fraction(value.position)
     && typeof value.quote === "string" && typeof value.note === "string"
     && typeof value.anchor === "string" && /^(\d+,\d+)?$/.test(value.anchor)
     && typeof value.tool === "string" && tools.has(value.tool) && Array.isArray(value.points)
-    && value.points.every(point => Array.isArray(point) && point.length === 2 && point.every(fraction));
+    && value.points.every(point => Array.isArray(point) && point.length === 2 && point.every(fraction))
+    && (value.sticky === undefined || (value.tool === "STICKY" && sticky(value.sticky)));
 }
 
 export function readReadingState(value: unknown): ReadingState | null {
@@ -49,7 +56,10 @@ export function mergeReadingState(current: ReadingState, incoming: ReadingState)
   for (const [id, change] of Object.entries(incoming.marks)) {
     if (current.marks[id] && current.marks[id].stamp >= change.stamp) continue;
     if (marks === current.marks) marks = { ...current.marks };
-    marks[id] = change;
+    const currentStyle = current.marks[id]?.mark?.sticky;
+    marks[id] = currentStyle && change.mark?.tool === "STICKY" && !change.mark.sticky
+      ? { ...change, mark: { ...change.mark, sticky: currentStyle } }
+      : change;
   }
   return progress === current.progress && marks === current.marks ? current : { progress, marks };
 }

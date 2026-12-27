@@ -7,7 +7,9 @@ import { mergeReadingState, type Mark, type ReadingState, type Sticky } from "@/
 import { findPassage, readerAnchor, selectionOffsets, textNodes, textRange } from "@/lib/books/web-reader-position";
 import { recordProgress } from "@/lib/offline/progress-sync";
 
-const empty: ReadingState = { progress: null, marks: {} };
+import {
+  emptyReadingState as empty, exchangeAnnotations, outstandingAnnotations, readAnnotationQueue, saveAnnotationQueue,
+} from "@/lib/offline/annotation-sync";
 const paper = { YELLOW: "#ffe68a", PINK: "#ffc6d8", BLUE: "#b8e1ff", GREEN: "#cdeab1", LILAC: "#decafa" };
 const tools = [["HIGHLIGHT", "Highlight", Highlighter], ["UNDERLINE", "Underline", Underline],
   ["INK", "Pen", Pencil], ["STICKY", "Sticky note", StickyNote]] as const;
@@ -17,11 +19,6 @@ type Area = { left: number; top: number; width: number; height: number };
 type Layout = { frame: HTMLElement; target: HTMLElement; scroller: HTMLElement; area: Area };
 const clamp = (n: number) => Math.max(0, Math.min(1, n));
 const stamp = () => `${Date.now()}:${crypto.randomUUID()}`;
-
-function readQueue(key: string): ReadingState {
-  try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? empty; }
-  catch { return empty; }
-}
 
 export function ReaderAnnotations({ bookId, userId, at, pdf, initialOffset, initialPosition, initialContext }:
   { bookId: string; userId: string; at: number; pdf: boolean; initialOffset: number; initialPosition: number; initialContext: string }) {
@@ -38,26 +35,19 @@ export function ReaderAnnotations({ bookId, userId, at, pdf, initialOffset, init
   const pending = useRef<ReadingState>(empty);
   const syncing = useRef(false);
   const syncAgain = useRef(false);
-  const key = `risoread:marks:${userId}:${bookId}`;
-  const endpoint = `/books/${bookId}/reading-state`;
-
   useEffect(() => {
-    pending.current = readQueue(key);
+    pending.current = readAnnotationQueue(userId, bookId);
     async function sync() {
       if (syncing.current) { syncAgain.current = true; return; }
       syncing.current = true;
       const sent = pending.current;
       const post = Object.keys(sent.marks).length > 0;
       try {
-        const response = await fetch(endpoint, post ? {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(sent),
-        } : { cache: "no-store" });
-        if (!response.ok) throw new Error("Reading sync failed");
-        const shared: ReadingState = await response.json();
-        const remaining = Object.fromEntries(Object.entries(pending.current.marks).filter(([id, change]) =>
-          (shared.marks[id]?.stamp ?? "") < change.stamp));
-        pending.current = { progress: null, marks: remaining };
-        try { localStorage.setItem(key, JSON.stringify(pending.current)); } catch { /* Keep the session queue. */ }
+        const shared = await exchangeAnnotations(userId, bookId, sent);
+        pending.current = outstandingAnnotations(
+          mergeReadingState(pending.current, readAnnotationQueue(userId, bookId)), shared,
+        );
+        saveAnnotationQueue(userId, bookId, pending.current);
         setData(mergeReadingState(shared, pending.current));
         if (post) setNotice("");
       } catch {
@@ -82,7 +72,7 @@ export function ReaderAnnotations({ bookId, userId, at, pdf, initialOffset, init
       window.removeEventListener("focus", sync);
       window.removeEventListener("risoread:markschange", sync);
     };
-  }, [endpoint, key]);
+  }, [bookId, userId]);
 
   useEffect(() => {
     const frame = document.querySelector<HTMLElement>(pdf ? "[data-reader-pdf-frame]" : "[data-reader-surface]");
@@ -173,8 +163,8 @@ export function ReaderAnnotations({ bookId, userId, at, pdf, initialOffset, init
 
   function save(id: string, mark: Mark | null) {
     const change: ReadingState = { progress: null, marks: { [id]: { stamp: stamp(), mark } } };
-    pending.current = mergeReadingState(pending.current, change);
-    try { localStorage.setItem(key, JSON.stringify(pending.current)); } catch { /* Keep the session queue. */ }
+    pending.current = mergeReadingState(mergeReadingState(pending.current, readAnnotationQueue(userId, bookId)), change);
+    saveAnnotationQueue(userId, bookId, pending.current);
     setData(previous => mergeReadingState(previous, change));
     window.dispatchEvent(new Event("risoread:markschange"));
   }

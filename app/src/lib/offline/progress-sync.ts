@@ -62,7 +62,7 @@ async function trySync(entry: ProgressEntry): Promise<boolean> {
   try {
     const res = await fetch(`/books/${entry.bookId}/progress`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-RisoRead-User": entry.userId },
       body: JSON.stringify({ at: entry.at, offset: entry.offset, position: entry.position, observedAt: entry.observedAt, context: entry.context }),
     });
     if (!res.ok) return false;
@@ -83,8 +83,7 @@ export async function recordProgress(userId: string, bookId: string, at: number,
 }
 
 /** Retry every position this user turned to while disconnected. */
-export async function syncAll(userId: string): Promise<void> {
-  for (const row of await listUnsynced(userId)) {
-    await trySync(row);
-  }
+export async function syncAll(userId: string): Promise<number> {
+  for (const row of await listUnsynced(userId)) await trySync(row);
+  return (await listUnsynced(userId)).length;
 }

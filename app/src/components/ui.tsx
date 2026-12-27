@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { CloseOnOutsideClick } from "@/components/close-on-outside";
 import { OfflineRegister } from "@/components/offline-register";
+import { SyncNow } from "@/components/sync-now";
 
 export function Card({
   children,
@@ -146,6 +147,7 @@ export function Shell({
           ) : (
             <div className="flex-1" />
           )}
+          {userId && <SyncNow userId={userId} />}
           <form action="/api/signout" method="post">
             <button
               type="submit"

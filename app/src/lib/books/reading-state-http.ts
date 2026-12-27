@@ -34,7 +34,8 @@ export async function handleReadingState(request: Request, id: string, web = fal
     const supabase = web ? await getSupabaseServerClient() : null;
     const account = supabase ? { supabase, user: (await supabase.auth.getUser()).data.user }
       : await androidAccount(request);
-    if (!account?.user) return androidResponse({ error: "Sign in to RisoRead." }, 401);
+    const expected = web ? request.headers.get("X-RisoRead-User") : null;
+    if (!account?.user || (expected && expected !== account.user.id)) return androidResponse({ error: "Sign in to RisoRead." }, 401);
     let lookup = account.supabase.from("books").select("id");
     lookup = uuidPattern.test(id) ? lookup.eq("id", id) : lookup.eq("sha256", id);
     const { data: book, error } = await lookup.order("created_at").order("id").limit(1).maybeSingle();

@@ -16,6 +16,7 @@ import { ReaderFullscreenToggle } from "@/components/reader-fullscreen-toggle";
 import { ReaderBookmarkToggle } from "@/components/reader-bookmark-toggle";
 import { EpubAutoScroll } from "@/components/epub-auto-scroll";
 import { OfflineRegister } from "@/components/offline-register";
+import { SyncNow } from "@/components/sync-now";
 import { SaveOfflineControl } from "@/components/save-offline";
 import { ReaderComfort } from "@/components/reader-controls";
 import { MoveBookControl, FolderLabel } from "@/components/move-book";
@@ -509,6 +510,7 @@ export default async function ReaderPage({
             {book.title}
           </span>
           <div className="flex items-center gap-1">
+            {user && <SyncNow userId={user.id} compact />}
             <span
               data-reader-header-counter
               className="mr-1 shrink-0 text-[11px] text-[var(--fg-subtle)] tabular-nums"

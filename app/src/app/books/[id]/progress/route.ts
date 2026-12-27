@@ -20,7 +20,8 @@ export async function POST(
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+  const expected = request.headers.get("X-RisoRead-User");
+  if (!user || (expected && expected !== user.id)) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const at = Number(body?.at);

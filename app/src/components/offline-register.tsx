@@ -28,8 +28,8 @@ export function OfflineRegister({ userId }: { userId: string | null }) {
   // the browser regains a connection.
   useEffect(() => {
     if (!userId) return;
-    syncAll(userId);
-    const onOnline = () => syncAll(userId);
+    const onOnline = () => { void syncAll(userId).catch(() => {}); };
+    onOnline();
     window.addEventListener("online", onOnline);
     return () => window.removeEventListener("online", onOnline);
   }, [userId]);

@@ -1,3 +1,4 @@
+import { readingPercent } from "@/lib/books/reading-percent";
 import Link from "next/link";
 import { ChevronDown, Folder as FolderIcon } from "lucide-react";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
@@ -35,7 +36,7 @@ type BookRow = {
   tags: string[] | null;
   suggested_tags: string[] | null;
   reading_progress: { percent: number; location: number; updated_at: string }[] | null;
-  android_reading_state: { progress: { stamp: string; section: number } | null }[] | null;
+  android_reading_state: { progress: { stamp: string; section: number; position: number } | null }[] | null;
 };
 
 /** How many part-read books sit above the shelf before the rest fold away. */
@@ -114,7 +115,7 @@ export default async function BooksPage({
     if (!shared || (legacy && Number(shared.stamp.slice(0, 13)) < Date.parse(legacy.updated_at))) continue;
     const total = book.location_count ?? 1;
     book.reading_progress = [{ location: shared.section, updated_at: new Date(Number(shared.stamp.slice(0, 13))).toISOString(),
-      percent: total > 1 ? Math.min(100, Math.round(100 * shared.section / (total - 1))) : 0 }];
+      percent: readingPercent(book.format, shared.section, total, shared.position) }];
   }
   const foldedQuery = q.toLocaleLowerCase();
   const books = allBooks.filter((book) => {

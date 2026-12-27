@@ -1,6 +1,7 @@
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 import { entitlementFor } from "@/lib/billing/entitlements";
 import type { Entitlement } from "@/lib/billing/limits";
+import { readingPercent } from "@/lib/books/reading-percent";
 import { readReadingState } from "@/lib/books/android-reading-state";
 
 /**
@@ -56,7 +57,7 @@ export async function usageFor(orgId: string, userId: string): Promise<Usage> {
       supabase.from("reading_progress").select("book_id, percent, updated_at, books!inner(title)")
         .eq("org_id", orgId).eq("user_id", userId),
       supabase.from("bookmarks").select("id").eq("org_id", orgId).eq("user_id", userId),
-      supabase.from("android_reading_state").select("book_id, state, books!inner(title, location_count, org_id)")
+      supabase.from("android_reading_state").select("book_id, state, books!inner(title, location_count, format, org_id)")
         .eq("books.org_id", orgId).eq("user_id", userId),
       entitlementFor(orgId),
     ]);
@@ -67,7 +68,7 @@ export async function usageFor(orgId: string, userId: string): Promise<Usage> {
   );
 
   if (sharedState.error) throw sharedState.error;
-  type Book = { title: string; location_count?: number | null };
+  type Book = { title: string; format?: string; location_count?: number | null };
   const bookOf = (value: Book | Book[] | null) => Array.isArray(value) ? value[0] : value;
   const positions = new Map((progress.data ?? []).map(row => [row.book_id, {
     id: row.book_id, title: bookOf(row.books)?.title ?? "A book", percent: row.percent ?? 0,
@@ -84,7 +85,7 @@ export async function usageFor(orgId: string, userId: string): Promise<Usage> {
       const total = book?.location_count ?? 0;
       positions.set(row.book_id, {
         id: row.book_id, title: book?.title ?? "A book", time,
-        percent: total > 1 ? Math.min(100, Math.round(100 * latest.section / (total - 1))) : 0,
+        percent: readingPercent(book?.format ?? "epub", latest.section, total, latest.position),
       });
     }
     for (const [id, { mark }] of Object.entries(state.marks)) {

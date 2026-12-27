@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { readingPercent } from "@/lib/books/reading-percent";
 import * as manifest from "@/lib/offline/manifest";
 import { recordProgress } from "@/lib/offline/progress-sync";
 
@@ -56,7 +57,7 @@ export function ReaderInteractions({
     const hrefFor = (loc: number) => `/books/${bookId}?at=${loc}${focus ? "&focus=1" : ""}`;
 
     function updateCounters(newAt: number) {
-      const percent = total > 1 ? Math.round((newAt / (total - 1)) * 100) : 0;
+      const percent = readingPercent(format, newAt, total);
 
       document.querySelectorAll("[data-reader-counter]").forEach((el) => {
         el.textContent = `${unit} ${newAt + 1} of ${total} · ${percent}%`;

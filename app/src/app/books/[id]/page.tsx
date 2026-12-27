@@ -30,6 +30,7 @@ import { getBook, bookUrl } from "@/lib/storage/books";
 import { parseEpub, renderSpineItem, EpubError } from "@/lib/books/epub";
 import { readingPrefs, readingVars } from "@/lib/books/reading-prefs";
 import { recordProgress } from "@/lib/books/progress";
+import { readingPercent } from "@/lib/books/reading-percent";
 import { exchangeReaderState } from "@/lib/books/shared-reading-state";
 import { saveProgress, addBookmark, removeBookmark, deleteBook } from "../actions";
 
@@ -129,7 +130,7 @@ export default async function ReaderPage({
   const initialPosition = resumePosition || (at === savedAt ? reading?.progress?.position ?? 0 : 0);
 
   const resumed = sp.at === undefined && savedAt > 0;
-  const percent = total > 1 ? Math.round((at / (total - 1)) * 100) : 0;
+  const percent = readingPercent(book.format, at, total, initialPosition);
   const unit = isPdf ? "Page" : "Chapter";
   const bookmarkHere = bookmarks.find((b) => b.location === at);
 

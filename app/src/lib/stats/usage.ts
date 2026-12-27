@@ -1,6 +1,7 @@
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 import { entitlementFor } from "@/lib/billing/entitlements";
 import type { Entitlement } from "@/lib/billing/limits";
+import { readReadingState } from "@/lib/books/android-reading-state";
 
 /**
  * What this account has actually been reading.
@@ -45,19 +46,18 @@ export async function usageFor(orgId: string, userId: string): Promise<Usage> {
   const count = (table: string) =>
     supabase.from(table).select("id", { count: "exact", head: true }).eq("org_id", orgId);
 
-  const [org, members, books, folders, sizes, progress, bookmarks, entitlement] =
+  const [org, members, books, folders, sizes, progress, bookmarks, sharedState, entitlement] =
     await Promise.all([
       supabase.from("orgs").select("name, created_at").eq("id", orgId).maybeSingle(),
       count("memberships"),
       count("books"),
       count("book_folders"),
       supabase.from("books").select("size_bytes").eq("org_id", orgId),
-      // Per person: this is the one table that knows where somebody got to.
-      supabase
-        .from("reading_progress")
-        .select("book_id, percent, books(title)")
-        .eq("user_id", userId),
-      supabase.from("bookmarks").select("id", { count: "exact", head: true }).eq("user_id", userId),
+      supabase.from("reading_progress").select("book_id, percent, updated_at, books!inner(title)")
+        .eq("org_id", orgId).eq("user_id", userId),
+      supabase.from("bookmarks").select("id").eq("org_id", orgId).eq("user_id", userId),
+      supabase.from("android_reading_state").select("book_id, state, books!inner(title, location_count, org_id)")
+        .eq("books.org_id", orgId).eq("user_id", userId),
       entitlementFor(orgId),
     ]);
 
@@ -66,19 +66,33 @@ export async function usageFor(orgId: string, userId: string): Promise<Usage> {
     0,
   );
 
-  const reads = (progress.data ?? []) as unknown as {
-    book_id: string;
-    percent: number | null;
-    books: { title: string } | { title: string }[] | null;
-  }[];
-
-  // PostgREST returns the embedded relation as an array or a single object
-  // depending on how it infers the relationship — handle both shapes.
-  const titleOf = (row: (typeof reads)[number]) => {
-    const b = row.books;
-    if (!b) return "A book";
-    return Array.isArray(b) ? (b[0]?.title ?? "A book") : b.title;
-  };
+  if (sharedState.error) throw sharedState.error;
+  type Book = { title: string; location_count?: number | null };
+  const bookOf = (value: Book | Book[] | null) => Array.isArray(value) ? value[0] : value;
+  const positions = new Map((progress.data ?? []).map(row => [row.book_id, {
+    id: row.book_id, title: bookOf(row.books)?.title ?? "A book", percent: row.percent ?? 0,
+    time: Date.parse(row.updated_at),
+  }]));
+  const savedBookmarks = new Set((bookmarks.data ?? []).map(row => row.id));
+  for (const row of sharedState.data ?? []) {
+    const state = readReadingState(row.state);
+    if (!state) continue;
+    const book = bookOf(row.books);
+    const latest = state.progress;
+    const time = latest ? Number(latest.stamp.slice(0, 13)) : 0;
+    if (latest && time >= (positions.get(row.book_id)?.time ?? 0)) {
+      const total = book?.location_count ?? 0;
+      positions.set(row.book_id, {
+        id: row.book_id, title: book?.title ?? "A book", time,
+        percent: total > 1 ? Math.min(100, Math.round(100 * latest.section / (total - 1))) : 0,
+      });
+    }
+    for (const [id, { mark }] of Object.entries(state.marks)) {
+      if (mark?.tool === "BOOKMARK") savedBookmarks.add(id);
+      else if (mark === null) savedBookmarks.delete(id);
+    }
+  }
+  const reads = [...positions.values()];
 
   const opened = reads.filter((r) => (r.percent ?? 0) > 0).length;
 
@@ -94,12 +108,12 @@ export async function usageFor(orgId: string, userId: string): Promise<Usage> {
     you: {
       booksStarted: opened,
       booksFinished: reads.filter((r) => (r.percent ?? 0) >= 100).length,
-      bookmarks: bookmarks.count ?? 0,
+      bookmarks: savedBookmarks.size,
       reading: reads
         .filter((r) => (r.percent ?? 0) > 0 && (r.percent ?? 0) < 100)
         .sort((a, b) => (b.percent ?? 0) - (a.percent ?? 0))
         .slice(0, 5)
-        .map((r) => ({ id: r.book_id, title: titleOf(r), percent: r.percent ?? 0 })),
+        .map(({ id, title, percent }) => ({ id, title, percent })),
     },
     storage: {
       books: bookBytes,

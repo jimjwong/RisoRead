@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ChevronRight, Folder, FolderOpen, Inbox, Library, Plus } from "lucide-react";
 import { Button, Input } from "@/components/ui";
+import { ShelfFilterSwitch } from "@/components/shelf-filter-switch";
 import { createFolder, renameFolder, deleteFolder, moveFolder } from "@/app/books/folder-actions";
 
 export type FolderRow = {
@@ -116,6 +117,8 @@ export function FolderSidebar({
   const href = (folder: string | null) => {
     const sp = new URLSearchParams(query);
     sp.delete("folder");
+    sp.delete("tag");
+    sp.delete("by");
     sp.delete("notice");
     if (folder) sp.set("folder", folder);
     const qs = sp.toString();
@@ -414,6 +417,7 @@ export function FolderRail({
   const tagHref = (name: string | null) => {
     const sp = new URLSearchParams(query);
     sp.delete("tag");
+    sp.delete("folder");
     sp.delete("notice");
     sp.set("by", "tags");
     if (name) sp.set("tag", name);
@@ -431,68 +435,15 @@ export function FolderRail({
     return `/books${qs ? `?${qs}` : ""}`;
   };
 
-  const showTags = by === "tags";
-
   return (
-    // Named, so what the rail is showing can be asserted without inferring it
-    // from chips the sidebar also renders.
-    <div className="mb-4" data-filter-rail={by}>
-      {/*
-        Folders and tags answer different questions — where a book is, and what
-        it is about — and a shelf that shows both at once is two rows of chips
-        above the books. One at a time, and the choice is in the URL.
-      */}
-      {tags.length > 0 && (
-        <div className="mb-2 inline-flex rounded-md border p-0.5 text-xs">
-          {(["folders", "tags"] as const).map((option) => (
-            <Link
-              key={option}
-              href={byHref(option)}
-              aria-current={by === option ? "true" : undefined}
-              className={`rounded px-2.5 py-1 capitalize ${
-                by === option
-                  ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                  : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
-              }`}
-            >
-              {option}
-            </Link>
-          ))}
-        </div>
-      )}
-
-      {/*
-        A rail wider than the screen, scrolled rather than wrapped. Wrapping
-        would push the shelf itself below the fold as soon as a lab has more
-        than a few folders, which is precisely when folders start to matter.
-      */}
-      <div
-        // The folder chips are the phone's version of the sidebar, so on a
-        // desktop they would be the same tree twice. The tag chips have no
-        // sidebar to duplicate and stay at every width.
-        className={`flex snap-x gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
-          showTags ? "" : "lg:hidden"
-        }`}
-      >
-        {showTags ? (
-          <>
-            <Link href={tagHref(null)} className={`${chip(!currentTag)} snap-start`}>
-              <Library size={13} aria-hidden />
-              All
-              <span className="opacity-60">{total}</span>
-            </Link>
-            {tags.map(([name, count]) => (
-              <Link
-                key={name}
-                href={tagHref(name === currentTag ? null : name)}
-                className={`${chip(name === currentTag)} snap-start`}
-              >
-                {name}
-                <span className="opacity-60">{count}</span>
-              </Link>
-            ))}
-          </>
-        ) : (
+    <ShelfFilterSwitch
+      initialBy={by}
+      foldersHref={byHref("folders")}
+      tagsHref={byHref("tags")}
+      hasActiveFolder={Boolean(current)}
+      hasActiveTag={Boolean(currentTag)}
+      folderRail={
+        <div className="flex snap-x gap-2 overflow-x-auto pb-1 [scrollbar-width:none] lg:hidden [&::-webkit-scrollbar]:hidden">
           <>
             <Link href={href(null)} className={`${chip(current === null)} snap-start`}>
               <Library size={13} aria-hidden />
@@ -523,41 +474,48 @@ export function FolderRail({
               </Link>
             ))}
           </>
-        )}
-      </div>
-
-      {/*
-        The two things you do to a shelf, side by side and closed by default.
-        Adding books used to be a panel above the covers on a phone and a
-        column beside them on a desktop; it was permanent furniture for
-        something done occasionally, and it cost more room than the shelf.
-      */}
-      <div className="mt-2 flex flex-wrap items-start gap-x-5 gap-y-2">
-        {!showTags && (
-          <details data-autoclose="true">
-            <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-xs text-[var(--fg-subtle)] select-none hover:text-[var(--fg)]">
-              <Plus size={13} aria-hidden />
-              New folder
-            </summary>
-            <form action={createFolder} className="mt-2 flex items-center gap-2">
-              {/*
-                The folder being viewed is the parent, so a folder made from
-                inside "Methods" lands in "Methods". On a phone there is no tree
-                to drag it into afterwards, which makes getting this right the
-                first time the difference between usable and not.
-              */}
-              {current && current !== "unfiled" && (
-                <input type="hidden" name="parent_id" value={current} />
-              )}
-              <Input name="name" placeholder="Folder name" required className="text-sm" />
-              <Button type="submit" variant="ghost" className="shrink-0 text-xs">
-                Create
-              </Button>
-            </form>
-          </details>
-        )}
-
-        {addBook && (
+        </div>
+      }
+      tagRail={
+        <div className="flex snap-x gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <>
+            <Link href={tagHref(null)} className={`${chip(!currentTag)} snap-start`}>
+              <Library size={13} aria-hidden />
+              All
+              <span className="opacity-60">{total}</span>
+            </Link>
+            {tags.map(([name, count]) => (
+              <Link
+                key={name}
+                href={tagHref(name === currentTag ? null : name)}
+                className={`${chip(name === currentTag)} snap-start`}
+              >
+                {name}
+                <span className="opacity-60">{count}</span>
+              </Link>
+            ))}
+          </>
+        </div>
+      }
+      folderActions={
+        <details data-autoclose="true">
+          <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-xs text-[var(--fg-subtle)] select-none hover:text-[var(--fg)]">
+            <Plus size={13} aria-hidden />
+            New folder
+          </summary>
+          <form action={createFolder} className="mt-2 flex items-center gap-2">
+            {current && current !== "unfiled" && (
+              <input type="hidden" name="parent_id" value={current} />
+            )}
+            <Input name="name" placeholder="Folder name" required className="text-sm" />
+            <Button type="submit" variant="ghost" className="shrink-0 text-xs">
+              Create
+            </Button>
+          </form>
+        </details>
+      }
+      commonActions={
+        addBook ? (
           <details className="min-w-0 flex-1" data-autoclose="true" open={addBookOpen}>
             <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-xs text-[var(--fg-subtle)] select-none hover:text-[var(--fg)]">
               <Plus size={13} aria-hidden />
@@ -565,8 +523,8 @@ export function FolderRail({
             </summary>
             <div className="mt-2 max-w-md">{addBook}</div>
           </details>
-        )}
-      </div>
-    </div>
+        ) : null
+      }
+    />
   );
 }

@@ -3,6 +3,7 @@
 import { useEffect, useOptimistic, useState } from "react";
 import { Bookmark } from "lucide-react";
 import { toggleBookmark } from "@/app/books/actions";
+import { readerAnchor, textNodes } from "@/lib/books/web-reader-position";
 
 type BookmarkPosition = { id: string; location: number };
 
@@ -33,6 +34,9 @@ export function ReaderBookmarkToggle({
 
   async function action(formData: FormData) {
     setOptimisticBookmarked(!bookmarked);
+    const scroller = document.querySelector<HTMLElement>("[data-reader-scroll-container]");
+    const article = document.querySelector<HTMLElement>("[data-reader-article]");
+    if (scroller && article) formData.set("offset", String(readerAnchor(scroller, textNodes(article)).offset));
     await toggleBookmark(formData);
   }
 

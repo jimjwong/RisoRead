@@ -34,7 +34,8 @@ type BookRow = {
   folder_id: string | null;
   tags: string[] | null;
   suggested_tags: string[] | null;
-  reading_progress: { percent: number; location: number }[] | null;
+  reading_progress: { percent: number; location: number; updated_at: string }[] | null;
+  android_reading_state: { progress: { stamp: string; section: number } | null }[] | null;
 };
 
 /** How many part-read books sit above the shelf before the rest fold away. */
@@ -82,30 +83,47 @@ export default async function BooksPage({
     params.by === "tags" || (params.tag ?? "").trim() ? "tags" : "folders";
 
   const supabase = await getSupabaseServerClient();
-  const [orgs, { data: { user } }] = await Promise.all([
+  // One shelf snapshot answers the grid, tag counts and folder counts. The old
+  // path queried books three times in sequence on every chip click, which made
+  // a small filter feel like a full page load. Only folders and identity need
+  // separate calls, and all of those can run concurrently.
+  const [
+    orgs,
+    {
+      data: { user },
+    },
+    { data, error },
+    { data: folderRows },
+  ] = await Promise.all([
     getMyOrgs(),
     supabase.auth.getUser(),
+    supabase
+      .from("books")
+      .select(
+        "id, title, authors, format, cover_path, published_year, publisher, location_count, size_bytes, folder_id, tags, suggested_tags, reading_progress(percent, location, updated_at), android_reading_state(progress:state->progress)",
+      )
+      .order("created_at", { ascending: false }),
+    supabase.from("book_folders").select("id, name, parent_id, position"),
   ]);
-
-  let query = supabase
-    .from("books")
-    .select(
-      "id, title, authors, format, cover_path, published_year, publisher, location_count, size_bytes, folder_id, tags, suggested_tags, reading_progress(percent, location)",
-    )
-    .order("created_at", { ascending: false });
-
-  if (q) query = query.ilike("title", `%${q}%`);
-  // Postgres array containment, so a book matches when the tag is among its own.
-  if (tag) query = query.contains("tags", [tag]);
-  // "unfiled" is a place rather than the absence of a filter, so it asks for
-  // rows with no folder rather than skipping the clause.
-  if (folder === "unfiled") query = query.is("folder_id", null);
-  else if (folder) query = query.eq("folder_id", folder);
-
-  const { data, error } = await query;
   if (error) throw error;
 
-  const books = (data ?? []) as unknown as BookRow[];
+  const allBooks = (data ?? []) as unknown as BookRow[];
+  for (const book of allBooks) {
+    const shared = book.android_reading_state?.[0]?.progress;
+    const legacy = book.reading_progress?.[0];
+    if (!shared || (legacy && Number(shared.stamp.slice(0, 13)) < Date.parse(legacy.updated_at))) continue;
+    const total = book.location_count ?? 1;
+    book.reading_progress = [{ location: shared.section, updated_at: new Date(Number(shared.stamp.slice(0, 13))).toISOString(),
+      percent: total > 1 ? Math.min(100, Math.round(100 * shared.section / (total - 1))) : 0 }];
+  }
+  const foldedQuery = q.toLocaleLowerCase();
+  const books = allBooks.filter((book) => {
+    if (foldedQuery && !book.title.toLocaleLowerCase().includes(foldedQuery)) return false;
+    if (tag && !(book.tags ?? []).includes(tag)) return false;
+    if (folder === "unfiled" && book.folder_id !== null) return false;
+    if (folder && folder !== "unfiled" && book.folder_id !== folder) return false;
+    return true;
+  });
 
   // Covers are signed one by one. They are small and cached, and this is the
   // only page that needs them.
@@ -120,10 +138,9 @@ export default async function BooksPage({
 
   // Counted across the whole shelf rather than the current filter, so the
   // cloud does not collapse to one tag the moment you use it.
-  const { data: everything } = await supabase.from("books").select("tags");
   const tally = new Map<string, number>();
-  for (const row of everything ?? []) {
-    for (const name of ((row.tags as string[] | null) ?? [])) {
+  for (const row of allBooks) {
+    for (const name of row.tags ?? []) {
       tally.set(name, (tally.get(name) ?? 0) + 1);
     }
   }
@@ -133,14 +150,9 @@ export default async function BooksPage({
 
   // Counts come from the whole shelf, not the filtered view: a sidebar whose
   // numbers changed as you clicked around it would be useless for navigating.
-  const [{ data: folderRows }, { data: placement }] = await Promise.all([
-    supabase.from("book_folders").select("id, name, parent_id, position"),
-    supabase.from("books").select("folder_id"),
-  ]);
-
   const counts = new Map<string | null, number>();
-  for (const row of placement ?? []) {
-    const key = (row.folder_id as string | null) ?? null;
+  for (const row of allBooks) {
+    const key = row.folder_id ?? null;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
 
@@ -411,7 +423,7 @@ function ReadingTile({ book, url }: { book: BookRow; url?: string }) {
   const percent = book.reading_progress?.[0]?.percent ?? 0;
   return (
     <Link
-      href={`/books/${book.id}?at=${book.reading_progress?.[0]?.location ?? 0}`}
+      href={`/books/${book.id}`}
       rel="nofollow"
       className="w-32 shrink-0 sm:w-40"
     >

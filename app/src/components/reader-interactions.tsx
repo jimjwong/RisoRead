@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { useRouter } from "next/navigation";
 import * as manifest from "@/lib/offline/manifest";
 import { recordProgress } from "@/lib/offline/progress-sync";
 
@@ -23,8 +24,9 @@ import { recordProgress } from "@/lib/offline/progress-sync";
  * about whether one actually happened.
  *
  * Any failure at all — not downloaded, a page outside the download, a cache
- * miss, a network error mid-fetch — falls back to a real navigation, exactly
- * today's behavior. Nothing here can get a reader stuck.
+ * miss, a network error mid-fetch — falls back to an App Router navigation.
+ * That still asks the server for the next page, but preserves the document and
+ * therefore the browser's fullscreen session.
  */
 export function ReaderInteractions({
   bookId,
@@ -43,6 +45,8 @@ export function ReaderInteractions({
   unit: "Page" | "Chapter";
   focus: boolean;
 }) {
+  const router = useRouter();
+
   useEffect(() => {
     let at = initialAt;
     let downloaded = false;
@@ -132,7 +136,7 @@ export function ReaderInteractions({
       return true;
     }
 
-    /** A click/swipe/key resolved to a direction — go, or fall back to a real navigation. */
+    /** A click/swipe/key resolved to a direction — go, or ask the App Router for the page. */
     async function turn(direction: "prev" | "next") {
       const scroller = document.querySelector<HTMLElement>("[data-reader-scroll-container]");
       if (
@@ -154,7 +158,7 @@ export function ReaderInteractions({
 
       const target = direction === "next" ? at + 1 : at - 1;
       if (target < 0 || target >= total) return;
-      if (!(await goTo(target))) window.location.assign(hrefFor(target));
+      if (!(await goTo(target))) router.push(hrefFor(target), { scroll: false });
     }
 
     const onClick = (event: MouseEvent) => {
@@ -179,7 +183,7 @@ export function ReaderInteractions({
 
     const onDown = (event: PointerEvent) => {
       const el = event.target instanceof Element ? event.target : null;
-      if (el?.closest("a, button, input, textarea, select, summary")) {
+      if (el?.closest("a, button, input, textarea, select, summary, [data-annotation-input]")) {
         start = null;
         return;
       }
@@ -239,7 +243,7 @@ export function ReaderInteractions({
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("popstate", onPopState);
     };
-  }, [bookId, userId, format, initialAt, total, unit, focus]);
+  }, [bookId, userId, format, initialAt, total, unit, focus, router]);
 
   return null;
 }

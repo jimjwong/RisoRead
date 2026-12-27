@@ -48,9 +48,19 @@ export async function POST(request: Request) {
     }
     let filename: string;
     let title: string;
+    let initialTags: string[] = [];
     try {
       filename = decodeHeader(request, "x-risoread-filename", 255);
       title = decodeHeader(request, "x-risoread-title", 300);
+      const tags = request.headers.get("x-risoread-tags");
+      if (tags) {
+        const parsed: unknown = JSON.parse(decodeURIComponent(tags));
+        if (!Array.isArray(parsed) || parsed.length > 12 || !parsed.every(tag => typeof tag === "string"
+          && tag.length >= 2 && tag.length <= 40 && !/[,\u0000-\u001f\u007f]/u.test(tag))) {
+          return androidResponse({ error: "Use up to 12 tags, between 2 and 40 characters each." }, 400);
+        }
+        initialTags = [...new Set(parsed.map((tag: string) => tag.trim().replace(/\s+/g, " ").toLowerCase()))];
+      }
     } catch {
       return androidResponse({ error: "The book name could not be read." }, 400);
     }
@@ -77,7 +87,7 @@ export async function POST(request: Request) {
     if (existing) return androidResponse({ status: "duplicate", bookId: existing.id });
     const result = await ingestBook({
       supabase, orgId, userId: user.id, filename: filename || "book", bytes, titleOverride: title,
-      suggestTags: false,
+      suggestTags: false, initialTags,
     });
     if (result.status === "failed") {
       return androidResponse({ error: "RisoRead could not add this file to the cloud library." }, 422);

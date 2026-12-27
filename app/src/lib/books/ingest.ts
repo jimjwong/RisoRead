@@ -79,6 +79,7 @@ export async function ingestBook(opts: {
   filename: string;
   bytes: Uint8Array;
   titleOverride?: string;
+  initialTags?: string[];
   suggestTags?: boolean;
 }): Promise<IngestOutcome> {
   const { supabase, orgId, userId, filename, bytes } = opts;
@@ -220,6 +221,7 @@ export async function ingestBook(opts: {
         sha256: sha,
         size_bytes: bytes.byteLength,
         location_count: locationCount,
+        ...(opts.initialTags?.length && { tags: opts.initialTags }),
         suggested_tags: suggested,
         tags_suggested_at: suggested.length > 0 ? new Date().toISOString() : null,
         added_by: userId,

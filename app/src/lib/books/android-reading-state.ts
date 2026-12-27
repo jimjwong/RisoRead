@@ -1,8 +1,8 @@
-import { uuidPattern } from "@/lib/supabase/android";
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-type Progress = { stamp: string; section: number; position: number; textOffset: number };
-type Sticky = { color: string; opacity: number; collapsed: boolean };
-type Mark = Omit<Progress, "stamp" | "textOffset"> & {
+export type Progress = { stamp: string; section: number; position: number; textOffset: number; context?: string };
+export type Sticky = { color: string; opacity: number; collapsed: boolean };
+export type Mark = Omit<Progress, "stamp" | "textOffset"> & {
   quote: string;
   note: string;
   anchor: string;
@@ -40,7 +40,8 @@ export function readReadingState(value: unknown): ReadingState | null {
   if (!record(value) || !record(value.marks)) return null;
   const { progress } = value;
   if (progress !== null && (!record(progress) || !stamp(progress.stamp) || !integer(progress.section)
-    || !fraction(progress.position) || !integer(progress.textOffset, -1))) return null;
+    || !fraction(progress.position) || !integer(progress.textOffset, -1) || (progress.context !== undefined
+      && (typeof progress.context !== "string" || progress.context.length > 160)))) return null;
   for (const [id, change] of Object.entries(value.marks)) {
     if (!uuidPattern.test(id) || !record(change) || !stamp(change.stamp)
       || (change.mark !== null && !mark(change.mark))) return null;

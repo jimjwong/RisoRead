@@ -318,3 +318,6 @@ body[data-dragging-book] {
     opacity: 0.46;
   }
 }
+
+::highlight(risoread-highlight) { background-color: #ffc94080; }
+::highlight(risoread-underline) { text-decoration: underline 2px #ad513e; }

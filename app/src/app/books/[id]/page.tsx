@@ -5,14 +5,14 @@ import {
   ChevronDown,
   ChevronUp,
   Columns2,
-  Maximize2,
-  Minimize2,
   SlidersHorizontal,
 } from "lucide-react";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 import { BookHeading } from "@/components/book-heading";
 import { BookTags } from "@/components/book-tags";
 import { ReaderInteractions } from "@/components/reader-interactions";
+import { ReaderAnnotations } from "@/components/reader-annotations";
+import { ReaderFullscreenToggle } from "@/components/reader-fullscreen-toggle";
 import { ReaderBookmarkToggle } from "@/components/reader-bookmark-toggle";
 import { EpubAutoScroll } from "@/components/epub-auto-scroll";
 import { OfflineRegister } from "@/components/offline-register";
@@ -30,6 +30,7 @@ import { getBook, bookUrl } from "@/lib/storage/books";
 import { parseEpub, renderSpineItem, EpubError } from "@/lib/books/epub";
 import { readingPrefs, readingVars } from "@/lib/books/reading-prefs";
 import { recordProgress } from "@/lib/books/progress";
+import { exchangeReaderState } from "@/lib/books/shared-reading-state";
 import { saveProgress, addBookmark, removeBookmark, deleteBook } from "../actions";
 
 export const dynamic = "force-dynamic";
@@ -39,6 +40,8 @@ type Bookmark = {
   location: number;
   label: string | null;
   note: string | null;
+  anchor: string;
+  position: number;
 };
 
 /**
@@ -95,40 +98,35 @@ export default async function ReaderPage({
   if (error) throw error;
   if (!book) notFound();
 
-  const [{ data: progress }, { data: bookmarkRows }] = await Promise.all([
-    supabase
-      .from("reading_progress")
-      .select("location, percent, updated_at")
-      .eq("book_id", id)
-      .maybeSingle(),
-    supabase
-      .from("bookmarks")
-      .select("id, location, label, note, created_at")
-      .eq("book_id", id)
-      .order("location"),
-  ]);
-
-  const bookmarks = (bookmarkRows ?? []) as Bookmark[];
+  const reading = user ? await exchangeReaderState(supabase, user.id, id) : null;
+  const bookmarks: Bookmark[] = Object.entries(reading?.marks ?? {}).flatMap(([id, { mark }]) =>
+    mark?.tool === "BOOKMARK" ? [{ id, location: mark.section, label: mark.quote, note: mark.note,
+      anchor: mark.anchor, position: mark.position }] : [],
+  ).sort((a, b) => a.location - b.location || a.position - b.position);
   const isPdf = book.format === "pdf";
   const total = (book.location_count as number | null) ?? 1;
 
   // Where to open. An explicit ?at wins; otherwise the place this reader was
   // last at, which is the whole point of recording it.
-  const savedAt = (progress?.location as number | null) ?? 0;
+  const savedAt = reading?.progress?.section ?? 0;
   const requested = sp.at !== undefined ? Number(sp.at) : savedAt;
+  const requestedAnchor = /^\d{1,10}$/.test(sp.offset ?? "") ? Number(sp.offset) : -1;
+  const requestedPosition = sp.position !== undefined ? Number(sp.position) : 0;
+  const resumePosition = Number.isFinite(requestedPosition) && requestedPosition >= 0 && requestedPosition <= 1
+    ? requestedPosition : 0;
   const at = Math.max(
     0,
-    Math.min(Number.isFinite(requested) ? requested : 0, Math.max(0, total - 1)),
+    Math.min(Number.isFinite(requested) ? Math.trunc(requested) : 0, Math.max(0, total - 1)),
   );
 
   // Recorded here rather than in an action, so a page turn is one GET. See the
   // note at the top of the file for why a write on a GET is the right trade
   // in this one place.
-  if (sp.at !== undefined && at !== savedAt) {
-    if (user) {
-      await recordProgress(supabase, user.id, id, at);
-    }
+  if (user && sp.at !== undefined && (at !== savedAt || requestedAnchor >= 0 || resumePosition > 0)) {
+    await recordProgress(supabase, user.id, id, at, requestedAnchor <= 2_147_483_647 ? requestedAnchor : -1, resumePosition);
   }
+  const initialOffset = requestedAnchor >= 0 ? requestedAnchor : at === savedAt ? reading?.progress?.textOffset ?? -1 : -1;
+  const initialPosition = resumePosition || (at === savedAt ? reading?.progress?.position ?? 0 : 0);
 
   const resumed = sp.at === undefined && savedAt > 0;
   const percent = total > 1 ? Math.round((at / (total - 1)) * 100) : 0;
@@ -206,23 +204,11 @@ export default async function ReaderPage({
 
   const bar = (
     <div className="flex flex-wrap items-center gap-2">
-      <Link
-        href={focus ? `/books/${id}?at=${at}` : `/books/${id}?at=${at}&focus=1`}
-        rel="nofollow"
-        className="inline-flex min-h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs hover:bg-[var(--surface-2)]"
-      >
-        {focus ? (
-          <>
-            <Minimize2 size={14} aria-hidden />
-            Leave focus
-          </>
-        ) : (
-          <>
-            <Maximize2 size={14} aria-hidden />
-            Full
-          </>
-        )}
-      </Link>
+      <ReaderFullscreenToggle
+        focus={focus}
+        enterHref={`/books/${id}?at=${at}&focus=1`}
+        leaveHref={`/books/${id}?at=${at}`}
+      />
       {bookmarks.length > 0 && (
         <span className="text-xs text-[var(--fg-subtle)]">
           {bookmarks.length} bookmark{bookmarks.length === 1 ? "" : "s"}
@@ -260,6 +246,8 @@ export default async function ReaderPage({
 
     body = (
       <div
+        data-reader-pdf-frame
+        style={{ position: "relative" }}
         className={
           focus
             ? zoomed
@@ -358,6 +346,7 @@ export default async function ReaderPage({
         className={focus ? "px-4 py-6 sm:px-10 sm:py-12" : "p-5 sm:p-10"}
         style={{
           ...(readingVars(prefs) as React.CSSProperties),
+          position: "relative",
           background: "var(--reading-bg, var(--surface))",
           color: "var(--reading-fg, var(--fg))",
         }}
@@ -384,6 +373,10 @@ export default async function ReaderPage({
     );
   }
 
+  const annotations = user && <ReaderAnnotations key={`${id}:${at}`} bookId={id} userId={user.id}
+    at={at} pdf={isPdf} initialOffset={initialOffset} initialPosition={initialPosition}
+    initialContext={requestedAnchor < 0 && at === savedAt ? reading?.progress?.context ?? "" : ""} />;
+
   const progressBar = (
     <div
       data-reader-progress
@@ -406,6 +399,7 @@ export default async function ReaderPage({
     <form action={addBookmark} className="space-y-2">
       <input type="hidden" name="book_id" value={id} />
       <input type="hidden" name="location" value={at} />
+      <input type="hidden" name="offset" value={initialOffset} />
       <input type="hidden" name="focus" value={focus ? "1" : ""} />
       <Textarea
         name="note"
@@ -431,7 +425,7 @@ export default async function ReaderPage({
             move the reader to that bookmark without them ever tapping it.
           */}
           <a
-            href={href(b.location)}
+            href={href(b.location, b.anchor ? `&offset=${b.anchor.split(",")[0]}` : b.position ? `&position=${b.position}` : "")}
             rel="nofollow"
             className="min-w-0 flex-1 text-sm hover:text-[var(--accent)]"
           >
@@ -501,16 +495,15 @@ export default async function ReaderPage({
         {/* Focus mode has no Shell around it, so it registers the offline
             engine itself rather than inheriting it from there. */}
         <OfflineRegister userId={user?.id ?? null} />
+        <div className="relative shrink-0 px-3">{annotations}</div>
 
         <header className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b px-3 py-2">
-          <Link
-            href={`/books/${id}?at=${at}`}
-            rel="nofollow"
-            aria-label="Leave focus"
-            className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md text-[var(--fg-muted)] hover:bg-[var(--surface-2)]"
-          >
-            <Minimize2 size={15} aria-hidden />
-          </Link>
+          <ReaderFullscreenToggle
+            focus
+            enterHref={`/books/${id}?at=${at}&focus=1`}
+            leaveHref={`/books/${id}?at=${at}`}
+            compact
+          />
           <span className="min-w-0 truncate text-center text-xs font-medium text-[var(--fg-muted)]">
             {book.title}
           </span>
@@ -799,7 +792,7 @@ export default async function ReaderPage({
         unit={unit}
         focus={focus}
       />
-      <Card className="mb-3 p-3">{nav}</Card>
+      <Card className="relative mb-3 flex flex-wrap items-center justify-between gap-2 p-3">{nav}{annotations}</Card>
 
       <div className="overflow-hidden rounded-[var(--radius)] border bg-[var(--surface)]">
         <div className="relative">

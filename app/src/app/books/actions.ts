@@ -12,6 +12,8 @@ import { MAX_BOOK_BYTES, MAX_BOOK_FILES, MAX_BATCH_BYTES } from "@/lib/books/lim
 import { entitlementFor, assertWithin, assertStorage, assertNotSuspended, LimitReached } from "@/lib/billing/entitlements";
 import { PREF_NAMES, validPref, cookieFor } from "@/lib/books/reading-prefs";
 import { recordProgress } from "@/lib/books/progress";
+import { exchangeReaderState, readingStamp } from "@/lib/books/shared-reading-state";
+import { randomUUID } from "node:crypto";
 
 async function requireUser() {
   const supabase = await getSupabaseServerClient();
@@ -122,119 +124,48 @@ export async function saveProgress(formData: FormData): Promise<void> {
   redirect(`/books/${bookId}?at=${result.at}${focus ? "&focus=1" : ""}`);
 }
 
-export async function addBookmark(formData: FormData): Promise<void> {
+async function changeBookmark(formData: FormData, operation: "add" | "toggle" | "remove") {
   const bookId = String(formData.get("book_id") ?? "");
-  const location = Number(formData.get("location") ?? 0);
-  const focus = String(formData.get("focus") ?? "") === "1";
-  const note = String(formData.get("note") ?? "").trim() || null;
-  const label = String(formData.get("label") ?? "").trim() || null;
-
-  const { supabase, user } = await requireUser();
-
-  const { data: book } = await supabase
-    .from("books")
-    .select("id, org_id")
-    .eq("id", bookId)
-    .maybeSingle();
-  if (!book) redirect("/books");
-
-  // Bookmarking the same page twice is a misclick, not two bookmarks. The
-  // note is updated instead, so a second attempt refines rather than clutters.
-  const { data: existing } = await supabase
-    .from("bookmarks")
-    .select("id")
-    .eq("book_id", bookId)
-    .eq("user_id", user.id)
-    .eq("location", location)
-    .maybeSingle();
-
-  if (existing) {
-    await supabase
-      .from("bookmarks")
-      .update({ label, note })
-      .eq("id", existing.id);
-  } else {
-    await supabase.from("bookmarks").insert({
-      book_id: bookId,
-      user_id: user.id,
-      org_id: book.org_id,
-      location,
-      label,
-      note,
-    });
-  }
-
-  revalidatePath(`/books/${bookId}`);
-  redirect(
-    `/books/${bookId}?at=${location}&notice=bookmarked${focus ? "&focus=1" : ""}`,
-  );
-}
-
-export async function removeBookmark(formData: FormData): Promise<void> {
-  const bookId = String(formData.get("book_id") ?? "");
-  const bookmarkId = String(formData.get("bookmark_id") ?? "");
-  const at = String(formData.get("at") ?? "0");
-  const focus = String(formData.get("focus") ?? "") === "1";
-
-  const { supabase } = await requireUser();
-  await supabase.from("bookmarks").delete().eq("id", bookmarkId);
-
-  revalidatePath(`/books/${bookId}`);
-  redirect(`/books/${bookId}?at=${at}${focus ? "&focus=1" : ""}`);
-}
-
-/** Add or remove the current location with the same one-tap control. */
-export async function toggleBookmark(formData: FormData): Promise<void> {
-  const bookId = String(formData.get("book_id") ?? "");
-  const requestedLocation = Number(formData.get("location") ?? 0);
   const focus = String(formData.get("focus") ?? "") === "1";
   const { supabase, user } = await requireUser();
-
-  const { data: book, error: bookError } = await supabase
-    .from("books")
-    .select("id, org_id, location_count")
-    .eq("id", bookId)
-    .maybeSingle();
-  if (bookError) throw bookError;
+  const { data: book, error } = await supabase.from("books").select("location_count").eq("id", bookId).maybeSingle();
+  if (error) throw error;
   if (!book) redirect("/books");
 
-  const lastLocation = Math.max(0, Number(book.location_count ?? 1) - 1);
-  const location = Math.max(
-    0,
-    Math.min(Number.isFinite(requestedLocation) ? Math.trunc(requestedLocation) : 0, lastLocation),
-  );
-
-  const { data: existing, error: existingError } = await supabase
-    .from("bookmarks")
-    .select("id")
-    .eq("book_id", bookId)
-    .eq("user_id", user.id)
-    .eq("location", location)
-    .maybeSingle();
-  if (existingError) throw existingError;
-
-  if (existing) {
-    const { error } = await supabase
-      .from("bookmarks")
-      .delete()
-      .eq("id", existing.id)
-      .eq("user_id", user.id);
-    if (error) throw error;
-  } else {
-    const { error } = await supabase.from("bookmarks").insert({
-      book_id: bookId,
-      user_id: user.id,
-      org_id: book.org_id,
-      location,
-      label: null,
-      note: null,
-    });
-    if (error) throw error;
-  }
+  const requested = Number(formData.get(operation === "remove" ? "at" : "location") ?? 0);
+  const location = Math.max(0, Math.min(Number.isFinite(requested) ? Math.trunc(requested) : 0,
+    Math.max(0, (book.location_count ?? 1) - 1)));
+  const selectedId = String(formData.get("bookmark_id") ?? "");
+  const note = String(formData.get("note") ?? "").trim();
+  const rawOffset = Number(formData.get("offset") ?? -1);
+  const anchor = Number.isSafeInteger(rawOffset) && rawOffset >= 0 && rawOffset < 2_147_483_647
+    ? `${rawOffset},${rawOffset + 1}` : "";
+  await exchangeReaderState(supabase, user.id, bookId, current => {
+    const existing = Object.entries(current.marks).filter(([, entry]) => entry.mark?.tool === "BOOKMARK"
+      && entry.mark.section === location);
+    const ids = operation === "remove" ? [selectedId] : existing.slice(0, 1).map(([id]) => id);
+    const stamp = readingStamp();
+    const marks = { ...current.marks };
+    if (operation === "remove" || (operation === "toggle" && existing.length)) {
+      for (const id of ids) if (marks[id]?.mark?.tool === "BOOKMARK") marks[id] = { stamp, mark: null };
+    } else {
+      const id = ids[0] ?? randomUUID();
+      const previous = marks[id]?.mark;
+      const mark = previous ? { ...previous, note }
+        : { section: location, position: 0, quote: "", note, anchor, tool: "BOOKMARK", points: [] };
+      marks[id] = { stamp, mark };
+    }
+    return { ...current, marks };
+  });
 
   revalidatePath(`/books/${bookId}`);
-  redirect(`/books/${bookId}?at=${location}${focus ? "&focus=1" : ""}`);
+  const notice = operation === "add" ? "&notice=bookmarked" : "";
+  redirect(`/books/${bookId}?at=${location}${notice}${focus ? "&focus=1" : ""}`);
 }
+
+export async function addBookmark(formData: FormData) { await changeBookmark(formData, "add"); }
+export async function removeBookmark(formData: FormData) { await changeBookmark(formData, "remove"); }
+export async function toggleBookmark(formData: FormData) { await changeBookmark(formData, "toggle"); }
 
 /**
  * Remove a book from the shelf, and its file with it.

@@ -11,7 +11,7 @@ export async function GET(request: Request) {
     const supabase = await androidReader(request);
     if (!supabase) return androidResponse({ error: "Sign in to RisoRead." }, 401);
 
-    let query = supabase.from("books").select("id, title, authors, format, size_bytes, tags")
+    let query = supabase.from("books").select("id, title, authors, format, size_bytes, tags, folder_id, sha256")
       .order("id").limit(pageSize + 1);
     if (after) query = query.gt("id", after);
     const { data, error } = await query;

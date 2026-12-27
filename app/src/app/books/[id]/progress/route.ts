@@ -28,7 +28,16 @@ export async function POST(
     return NextResponse.json({ error: "Bad location" }, { status: 400 });
   }
 
-  const result = await recordProgress(supabase, user.id, id, at);
+  const offset = Number(body?.offset ?? -1);
+  const position = Number(body?.position ?? 0);
+  const context = typeof body?.context === "string" ? body.context.slice(0, 160) : "";
+  const observedAt = Number(body?.observedAt ?? Date.now());
+  if (!Number.isSafeInteger(offset) || offset < -1 || offset > 2_147_483_647
+    || !Number.isFinite(position) || position < 0 || position > 1
+    || !Number.isSafeInteger(observedAt) || observedAt < 0) {
+    return NextResponse.json({ error: "Bad reading position" }, { status: 400 });
+  }
+  const result = await recordProgress(supabase, user.id, id, at, offset, position, observedAt, context);
   if (!result) return NextResponse.json({ error: "No such book" }, { status: 404 });
 
   return NextResponse.json(result);
